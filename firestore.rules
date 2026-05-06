@@ -1,0 +1,101 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // --- Helper Functions ---
+
+    // Check if user is authenticated
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    // Check if the authenticated user matches the provided userId
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    // Get user data from the users collection
+    function getUserData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    // Check if user has a specific role
+    function hasRole(role) {
+      return isSignedIn() && getUserData().role == role;
+    }
+
+    // --- Collection Rules ---
+
+    // 0. Users: Central Role Management
+    match /users/{userId} {
+      allow read: if isSignedIn();
+      allow write: if isOwner(userId);
+    }
+
+    // 1. Farmers: Profiles
+    match /farmers/{farmerId} {
+      allow read: if isSignedIn();
+      allow write: if isOwner(farmerId) && hasRole('farmer');
+    }
+
+    // 2. Buyers: Profiles
+    match /buyers/{buyerId} {
+      allow read: if isSignedIn();
+      allow write: if isOwner(buyerId) && hasRole('buyer');
+    }
+
+    // 3. Transporters: Profiles and GPS
+    match /transporters/{transporterId} {
+      allow read: if isSignedIn();
+      allow write: if isOwner(transporterId) && hasRole('transporter');
+    }
+
+    // 4. Listings: Produce available for sale
+    match /listings/{listingId} {
+      allow read: if isSignedIn();
+      // Only farmers can create and edit their own listings
+      allow create: if hasRole('farmer') && request.resource.data.farmerId == request.auth.uid;
+      allow update, delete: if hasRole('farmer') && resource.data.farmerId == request.auth.uid;
+    }
+
+    // 5. Orders: Commercial transactions
+    match /orders/{orderId} {
+      // Buyers create orders, Farmers/Buyers read their own
+      allow create: if hasRole('buyer') && request.resource.data.buyerId == request.auth.uid;
+      allow read: if isSignedIn() && (
+        resource.data.buyerId == request.auth.uid ||
+        resource.data.farmerId == request.auth.uid
+      );
+      // Involved parties can update status (e.g., Buyer confirms delivery)
+      allow update: if isSignedIn() && (
+        resource.data.buyerId == request.auth.uid ||
+        resource.data.farmerId == request.auth.uid
+      );
+    }
+
+    // 6. Deliveries: Logistics tracking
+    match /deliveries/{deliveryId} {
+      // Involved parties can track
+      allow read: if isSignedIn() && (
+        resource.data.transporterId == request.auth.uid ||
+        getUserData().role == 'farmer' || // Simplification: any farmer/buyer can see if relevant
+        getUserData().role == 'buyer'
+      );
+      // Only the assigned transporter can update progress
+      allow update: if hasRole('transporter') && resource.data.transporterId == request.auth.uid;
+      // Farmers or system initiate deliveries
+      allow create: if hasRole('farmer');
+    }
+
+    // 7. Payments: Escrow records
+    match /payments/{paymentId} {
+      allow read: if isSignedIn() && (
+        resource.data.buyerId == request.auth.uid ||
+        resource.data.farmerId == request.auth.uid
+      );
+      // Only buyers can initiate payment records for their orders
+      allow create: if hasRole('buyer') && request.resource.data.buyerId == request.auth.uid;
+      allow update: if false; // Status updates should happen via Backend/Admin
+    }
+  }
+}
